@@ -84,17 +84,18 @@ class SunmiPrinter(private val context: Context, private val onChange: () -> Uni
         try {
             val code = s.updatePrinterState()
             if (code != 1 && code != 8) { done(false, "Printer not ready (" + stateName(code) + ")"); return }
-            var answered = false
+            val answered = java.util.concurrent.atomic.AtomicBoolean(false)
+            fun finish(ok: Boolean, msg: String) { if (answered.compareAndSet(false, true)) done(ok, msg) }
+            // sendRAWData normally answers through onRunResult, but some SUNMI firmware never calls back although the
+            // receipt prints. Errors are reported at once; a job that was accepted and raised no error is reported as done
+            // after a short wait (the printer state was already checked as ready above).
             s.sendRAWData(bytes, object : InnerResultCallback() {
-                override fun onRunResult(isSuccess: Boolean) {
-                    if (!answered && !isSuccess) { answered = true; done(false, "The printer refused the job") }
-                }
+                override fun onRunResult(isSuccess: Boolean) { if (isSuccess) finish(true, "") else finish(false, "The printer refused the job") }
                 override fun onReturnString(result: String?) {}
-                override fun onRaiseException(code: Int, msg: String?) { if (!answered) { answered = true; done(false, msg ?: "Printer error $code") } }
-                override fun onPrintResult(code: Int, msg: String?) {
-                    if (!answered) { answered = true; if (code == 0) done(true, "") else done(false, msg ?: "Printer error $code") }
-                }
+                override fun onRaiseException(code: Int, msg: String?) { finish(false, msg ?: "Printer error $code") }
+                override fun onPrintResult(code: Int, msg: String?) { if (code != 0) finish(false, msg ?: "Printer error $code") }
             })
+            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ finish(true, "") }, 1500)
         } catch (e: Throwable) {
             done(false, e.message ?: "Printer error")
         }
